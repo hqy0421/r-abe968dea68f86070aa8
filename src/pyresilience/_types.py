@@ -35,6 +35,7 @@ class EventType(enum.Enum):
     RATE_LIMITED = "rate_limited"
     CACHE_HIT = "cache_hit"
     CACHE_MISS = "cache_miss"
+    CACHE_STALE = "cache_stale"
     SLOW_CALL = "slow_call"
     SUCCESS = "success"
     FAILURE = "failure"
@@ -351,16 +352,31 @@ class CacheConfig:
     Args:
         max_size: Maximum number of cached entries (LRU eviction).
         ttl: Time-to-live in seconds. 0 means no expiration.
+        stale_ttl: Extra seconds after ``ttl`` expiry during which the stale
+            entry is kept and may be served when refreshing it fails with a
+            ``stale_on`` error. 0 (default) disables stale rescue. Requires
+            ``ttl > 0``.
+        stale_on: Refresh exception types that allow serving the stale entry.
+            Defaults to (Exception,). The failure still counts on the circuit
+            breaker; serving stale is never recorded as a backend recovery.
+            After ``invalidate()``, ``clear()`` or a newer ``put()``, the
+            superseded entry is no longer served.
     """
 
     max_size: int = 256
     ttl: float = 300.0
+    stale_ttl: float = 0.0
+    stale_on: Sequence[Type[BaseException]] = (Exception,)
 
     def __post_init__(self) -> None:
         if self.max_size < 1:
             raise ValueError("max_size must be >= 1")
         if self.ttl < 0:
             raise ValueError("ttl must be >= 0")
+        if self.stale_ttl < 0:
+            raise ValueError("stale_ttl must be >= 0")
+        if self.stale_ttl > 0 and self.ttl <= 0:
+            raise ValueError("stale_ttl requires ttl > 0")
 
 
 @dataclass

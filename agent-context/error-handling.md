@@ -47,7 +47,7 @@ Where each exception is raised by the library.
 | `RateLimiterConfig` | `max_calls must be >= 1`; `period must be > 0`; `limit names must be unique` |
 | `RateLimit` | `max_units must be > 0`; `period must be > 0` |
 | `SharedStateConfig` | `sync_interval must be >= 0`; a missing key (no `key`, no registry name) raises `shared_state needs a key: set SharedStateConfig.key` when parts are built |
-| `CacheConfig` | `max_size must be >= 1`; `ttl must be >= 0` |
+| `CacheConfig` | `max_size must be >= 1`; `ttl must be >= 0`; `stale_ttl must be >= 0`; `stale_ttl requires ttl > 0` |
 | `RetryBudgetConfig` | `max_retries must be >= 1`; `refill_rate must be > 0` |
 
 Other validation: `contrib/http.py` `retry_on_status()` raises `ValueError` with no codes and `TypeError` for non-int codes; `retry_after_delay()` raises `ValueError("max_wait must be > 0")`; `rate_limit_feedback()` raises `ValueError("max_pause must be > 0")`; `llm_policy(tokens_per_minute=...)` without `token_cost` or `token_usage` raises `ValueError("tokens_per_minute requires token_cost or token_usage")`. Optional-dependency listeners raise `ImportError` at construction (`OpenTelemetryListener`, `PrometheusListener`); Flask `Resilience.executor` raises `RuntimeError` before `init_app()`; `ResilienceRegistry.get_or_default` / decorator creation raises `KeyError` for unknown names with no default.

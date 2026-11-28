@@ -77,6 +77,7 @@ New config fields (all optional, defaults keep old behaviour):
 | `RateLimiterConfig` | `charge_retries` | debit every retry attempt against the limits |
 | `FallbackConfig` | `alternatives` | callables tried in order with the original arguments |
 | `FallbackConfig` | `cooldown`, `cooldown_threshold` | skip a failing target for `cooldown` seconds after N consecutive failures |
+| `CacheConfig` | `stale_ttl`, `stale_on` | serve an expired entry for an extra window when the refresh fails with a `stale_on` error (stale-while-error) |
 | `ResilienceConfig` | `shared_state` | `SharedStateConfig`; also `@resilient(shared_state=...)` |
 
 ### Events and observability
@@ -84,7 +85,7 @@ New config fields (all optional, defaults keep old behaviour):
 | Symbol | Kind | Defined in |
 |---|---|---|
 | `ResilienceEvent` | frozen dataclass | `_types.py` |
-| `EventType` | enum (0.5.0 adds `COOLDOWN`) | `_types.py` |
+| `EventType` | enum (0.5.0 adds `COOLDOWN`; `CACHE_STALE` added with stale-while-error) | `_types.py` |
 | `CircuitState` | enum | `_types.py` |
 | `ResilienceListener` | type alias `Callable[[ResilienceEvent], None]` | `_types.py` |
 | `JsonEventLogger` | class (listener) | `_logging.py` |

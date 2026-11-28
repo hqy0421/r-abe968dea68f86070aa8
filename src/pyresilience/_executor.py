@@ -215,6 +215,8 @@ class _SyncExecutor:
         "_retry_on_result",
         "_router",
         "_slow_call_duration",
+        "_stale_on",
+        "_stale_rescue",
         "_stream_idle",
         "_timeout_per_attempt",
         "_timeout_pool",
@@ -270,6 +272,11 @@ class _SyncExecutor:
         self._slow_call_duration = (
             config.circuit_breaker.slow_call_duration if config.circuit_breaker else 0.0
         )
+        # Stale-while-error: serve an expired cache entry when the refresh fails
+        self._stale_on: tuple[Type[BaseException], ...] = (
+            tuple(config.cache.stale_on) if config.cache else ()
+        )
+        self._stale_rescue = config.cache is not None and config.cache.stale_ttl > 0
         # Fast path: skip retry loop when no retry, no timeout, no slow call tracking
         self._fast_path = (
             config.retry is None and config.timeout is None and self._slow_call_duration == 0.0
@@ -414,6 +421,7 @@ class _SyncExecutor:
         # Cache check — fast path for repeated calls
         cache_key: Any = None
         cache_key_lock: Optional[threading.Lock] = None
+        stale: Any = _SENTINEL
         if cache is not None:
             cache_key = ResultCache.make_key(*args, **kwargs)
             cached = cache.get(cache_key)
@@ -434,6 +442,10 @@ class _SyncExecutor:
                 if has_listeners:
                     _emit(listeners, EventType.CACHE_HIT, func_name)
                 return cached
+            if self._stale_rescue:
+                # Expired entry inside its stale window: a rescue candidate if
+                # the refresh below fails with a stale_on error
+                stale = cache.get_stale(cache_key)
 
         try:
             # Circuit breaker — reject immediately when open
@@ -505,6 +517,17 @@ class _SyncExecutor:
                 if cache is not None and cache_key is not None:
                     cache.put(cache_key, result)
                 return result
+            except Exception as exc:
+                # Stale-while-error: the refresh failed (the failure already
+                # counted on the circuit breaker inside the call stage). Serve
+                # the captured stale entry when it is still the current one.
+                if stale is not _SENTINEL and cache is not None and isinstance(exc, self._stale_on):
+                    stale_value = cache.get_stale_if_current(cache_key, stale[1])
+                    if stale_value is not _SENTINEL:
+                        if has_listeners:
+                            _emit(listeners, EventType.CACHE_STALE, func_name, error=exc)
+                        return stale_value
+                raise
             finally:
                 if bulkhead_held[0]:
                     bulkhead.release()  # type: ignore[union-attr]
@@ -902,6 +925,8 @@ class _AsyncExecutor:
         "_retry_on_result",
         "_router",
         "_slow_call_duration",
+        "_stale_on",
+        "_stale_rescue",
         "_stream_idle",
         "_timeout_per_attempt",
         "_timeout_seconds",
@@ -956,6 +981,11 @@ class _AsyncExecutor:
         self._slow_call_duration = (
             config.circuit_breaker.slow_call_duration if config.circuit_breaker else 0.0
         )
+        # Stale-while-error: serve an expired cache entry when the refresh fails
+        self._stale_on: tuple[Type[BaseException], ...] = (
+            tuple(config.cache.stale_on) if config.cache else ()
+        )
+        self._stale_rescue = config.cache is not None and config.cache.stale_ttl > 0
         self._fast_path = (
             config.retry is None and config.timeout is None and self._slow_call_duration == 0.0
         )
@@ -1104,6 +1134,7 @@ class _AsyncExecutor:
         # Cache check
         cache_key: Any = None
         cache_key_lock: Optional[asyncio.Lock] = None
+        stale: Any = _SENTINEL
         if cache is not None:
             cache_key = AsyncResultCache.make_key(*args, **kwargs)
             cached = cache.get(cache_key)
@@ -1124,6 +1155,10 @@ class _AsyncExecutor:
                 if has_listeners:
                     _emit(listeners, EventType.CACHE_HIT, func_name)
                 return cached
+            if self._stale_rescue:
+                # Expired entry inside its stale window: a rescue candidate if
+                # the refresh below fails with a stale_on error
+                stale = cache.get_stale(cache_key)
 
         try:
             # Circuit breaker
@@ -1196,6 +1231,17 @@ class _AsyncExecutor:
                 if cache is not None and cache_key is not None:
                     cache.put(cache_key, result)
                 return result
+            except Exception as exc:
+                # Stale-while-error: the refresh failed (the failure already
+                # counted on the circuit breaker inside the call stage). Serve
+                # the captured stale entry when it is still the current one.
+                if stale is not _SENTINEL and cache is not None and isinstance(exc, self._stale_on):
+                    stale_value = cache.get_stale_if_current(cache_key, stale[1])
+                    if stale_value is not _SENTINEL:
+                        if has_listeners:
+                            _emit(listeners, EventType.CACHE_STALE, func_name, error=exc)
+                        return stale_value
+                raise
             finally:
                 if bulkhead_held[0]:
                     bulkhead.release()  # type: ignore[union-attr]

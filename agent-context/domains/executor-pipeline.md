@@ -81,7 +81,7 @@ Not applicable.
 | `src/pyresilience/_health.py` | `health_check` |
 | `src/pyresilience/_bulkhead.py` | `Bulkhead` (lock+counter, or semaphore when `max_wait > 0`), `AsyncBulkhead` (semaphore re-created per event loop) |
 | `src/pyresilience/_rate_limiter.py` | `RateLimiter`, `AsyncRateLimiter` (integer-nanosecond token bucket; polls with 10 ms sleeps when `max_wait > 0`); weighted variant in `rate-limiting.md` |
-| `src/pyresilience/_cache.py` | `ResultCache`, `AsyncResultCache` (LRU via `OrderedDict`, TTL, hits/misses stats, per-key locks) |
+| `src/pyresilience/_cache.py` | `ResultCache`, `AsyncResultCache` (LRU via `OrderedDict`, TTL, hits/misses stats, per-key locks; stale-while-error: entries are `(value, timestamp, generation)`, expired entries are kept for `stale_ttl`, `get_stale` captures, `get_stale_if_current` serves only the same generation) |
 | `src/pyresilience/_logging.py` | `resilience_context`, `call_id_var`, listeners |
 
 ### Executor internals added in 0.5.0 (both executors, same names)

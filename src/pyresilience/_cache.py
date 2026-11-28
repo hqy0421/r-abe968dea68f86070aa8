@@ -37,15 +37,20 @@ class ResultCache:
     """Thread-safe LRU result cache with TTL support.
 
     Uses OrderedDict for O(1) LRU eviction and monotonic clock for TTL.
+    When ``CacheConfig.stale_ttl`` is set, expired entries are kept for an
+    extra stale window and may be served via ``get_stale_if_current`` while
+    a refresh is failing.
     """
 
     __slots__ = (
+        "_generation",
         "_hits",
         "_key_locks",
         "_key_locks_lock",
         "_lock",
         "_max_size",
         "_misses",
+        "_stale_ttl",
         "_store",
         "_ttl",
     )
@@ -53,10 +58,14 @@ class ResultCache:
     def __init__(self, config: CacheConfig) -> None:
         self._max_size = config.max_size
         self._ttl = config.ttl
+        self._stale_ttl = config.stale_ttl
         self._lock = threading.Lock()
-        self._store: OrderedDict[Any, tuple[Any, float]] = OrderedDict()
+        self._store: OrderedDict[Any, tuple[Any, float, int]] = OrderedDict()
         self._hits = 0
         self._misses = 0
+        # Entry generations: a put supersedes, so a stale value captured
+        # before it can be told apart from the current entry afterwards
+        self._generation = 0
         # Per-key locks for cache stampede prevention (single-flight)
         self._key_locks: dict[Any, threading.Lock] = {}
         self._key_locks_lock = threading.Lock()
@@ -74,17 +83,57 @@ class ResultCache:
                 self._misses += 1
                 return _SENTINEL
 
-            value, timestamp = entry
-            if self._ttl > 0 and (_monotonic() - timestamp) > self._ttl:
-                del self._store[key]
-                self._misses += 1
-                # Clean up the lock for the expired key
-                with self._key_locks_lock:
-                    self._key_locks.pop(key, None)
-                return _SENTINEL
+            value, timestamp, _ = entry
+            if self._ttl > 0:
+                age = _monotonic() - timestamp
+                if age > self._ttl:
+                    self._misses += 1
+                    if age > self._ttl + self._stale_ttl:
+                        # Beyond the stale window: drop the entry for real
+                        del self._store[key]
+                        # Clean up the lock for the expired key
+                        with self._key_locks_lock:
+                            self._key_locks.pop(key, None)
+                    # Within the stale window the entry is kept for get_stale
+                    return _SENTINEL
 
             self._store.move_to_end(key)
             self._hits += 1
+            return value
+
+    def get_stale(self, key: Any) -> Any:
+        """Get the stale entry for a key as ``(value, generation)``.
+
+        Returns _SENTINEL when there is no entry, the entry is still fresh,
+        or it has aged beyond ``ttl + stale_ttl``.
+        """
+        with self._lock:
+            entry = self._store.get(key)
+            if entry is None:
+                return _SENTINEL
+            value, timestamp, generation = entry
+            age = _monotonic() - timestamp
+            if self._ttl <= 0 or age <= self._ttl or age > self._ttl + self._stale_ttl:
+                return _SENTINEL
+            return (value, generation)
+
+    def get_stale_if_current(self, key: Any, generation: int) -> Any:
+        """Get the stale value only if the entry is still the captured one.
+
+        Returns _SENTINEL when the entry was invalidated, cleared, evicted or
+        replaced by a newer put (different generation), or when it has aged
+        beyond the stale window. A fresh entry is never returned here.
+        """
+        with self._lock:
+            entry = self._store.get(key)
+            if entry is None:
+                return _SENTINEL
+            value, timestamp, entry_generation = entry
+            if entry_generation != generation:
+                return _SENTINEL
+            age = _monotonic() - timestamp
+            if self._ttl <= 0 or age <= self._ttl or age > self._ttl + self._stale_ttl:
+                return _SENTINEL
             return value
 
     def put(self, key: Any, value: Any) -> list[Any]:
@@ -92,7 +141,8 @@ class ResultCache:
         with self._lock:
             if key in self._store:
                 self._store.move_to_end(key)
-            self._store[key] = (value, _monotonic())
+            self._generation += 1
+            self._store[key] = (value, _monotonic(), self._generation)
 
             # Evict oldest entries if over capacity
             evicted_keys: list[Any] = []
@@ -175,6 +225,14 @@ class AsyncResultCache:
             with self._async_key_locks_lock:
                 self._async_key_locks.pop(key, None)
         return result
+
+    def get_stale(self, key: Any) -> Any:
+        """Get the stale entry for a key as ``(value, generation)``."""
+        return self._cache.get_stale(key)
+
+    def get_stale_if_current(self, key: Any, generation: int) -> Any:
+        """Get the stale value only if the entry is still the captured one."""
+        return self._cache.get_stale_if_current(key, generation)
 
     def put(self, key: Any, value: Any) -> None:
         evicted_keys = self._cache.put(key, value)

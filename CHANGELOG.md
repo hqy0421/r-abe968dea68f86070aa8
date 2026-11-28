@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Stale-while-error cache rescue: `CacheConfig.stale_ttl` keeps an expired entry for an extra window and `CacheConfig.stale_on` selects which refresh errors allow serving it. The refresh is always attempted first; the stale value is served only when the refresh fails with an allowed error inside the stale window, and it is never re-stored (the window stays anchored to the original write). The failure still counts on the circuit breaker — a stale rescue is never recorded as a backend recovery — and a configured fallback answers first. New `EventType.CACHE_STALE` identifies served stale values. After `invalidate()`, `clear()` or a newer `put()`, a late failure can no longer serve the superseded entry (per-entry generation check). `ResultCache.get_stale()` / `get_stale_if_current()` (and the `AsyncResultCache` delegates) expose the mechanism for direct cache users.
+
 ## [0.5.0] - 2026-11-14
 
 ### Added

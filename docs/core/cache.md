@@ -38,6 +38,8 @@ config = CacheConfig(
 |-----------|------|---------|-------------|
 | `max_size` | `int` | `256` | Maximum number of cached entries. Oldest entries are evicted (LRU). |
 | `ttl` | `float` | `300.0` | Time-to-live in seconds. `0` means entries never expire. |
+| `stale_ttl` | `float` | `0.0` | Extra seconds after `ttl` expiry during which the stale entry may be served when refreshing it fails. `0` disables stale rescue. Requires `ttl > 0`. |
+| `stale_on` | `Sequence[Type[BaseException]]` | `(Exception,)` | Refresh exception types that allow serving the stale entry. |
 
 ## Usage
 
@@ -113,6 +115,27 @@ async def async_get_user(user_id: int) -> dict:
             return await resp.json()
 ```
 
+## Stale-While-Error Rescue
+
+With `stale_ttl` set, an expired entry is kept for an extra window. A call after expiry always tries to refresh first; only when the refresh fails with a `stale_on` error inside the window is the stale value served instead of raising:
+
+```python
+@resilient(
+    cache=CacheConfig(ttl=60.0, stale_ttl=300.0, stale_on=(ConnectionError, TimeoutError)),
+    circuit_breaker=CircuitBreakerConfig(failure_threshold=5),
+)
+def get_dashboard(user_id: int) -> dict:
+    return requests.get(f"https://api.example.com/users/{user_id}/dashboard").json()
+```
+
+The semantics in detail:
+
+- **Failures still count** — the refresh failure is recorded on the circuit breaker as usual; serving stale is never treated as a backend recovery.
+- **Identifiable** — a served stale value emits `EventType.CACHE_STALE` (with the refresh error in `event.error`), so dashboards can tell degraded answers from fresh ones.
+- **No life extension** — the stale value is not re-stored; the window stays anchored to the original write, so a prolonged outage cannot keep an entry alive forever.
+- **Superseded entries are never served** — after `invalidate()`, `clear()` or a newer `put()`, a late-arriving failure can no longer fall back to the old value (per-entry generation check).
+- **Fallback first** — a configured fallback answers before stale rescue; stale is the last safety net before the exception reaches the caller.
+
 ## Stampede Prevention
 
 When a cache key expires under high concurrency, many threads or coroutines may simultaneously attempt to recompute the value (thundering herd). pyresilience prevents this with **per-key locking and a double-check pattern**: only one thread/coroutine computes per cache key while others wait for the result. This eliminates redundant work and protects downstream services from load spikes.
@@ -125,6 +148,7 @@ No configuration is needed — stampede prevention is always active.
 |-------|------|
 | `EventType.CACHE_HIT` | A cached result was returned |
 | `EventType.CACHE_MISS` | No cached result found, executing the function |
+| `EventType.CACHE_STALE` | The refresh failed with a `stale_on` error and the stale entry was served |
 
 ```python
 def on_event(event):
